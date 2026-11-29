@@ -245,10 +245,9 @@ export default function (pi: ExtensionAPI) {
           } else if (verb === "collapse") {
             registry.setGroupExpandedAll(group, false);
             registry.collapseGroup(group);
-          } else if (group.collapsed) {
-            registry.expandCollapsed(group);
           } else {
-            registry.setGroupExpandedAll(group, !group.expandedAll);
+            // Same as a header click: fold/unfold the whole tree.
+            registry.toggleGroupCollapsed(group);
           }
         }
         redraw();

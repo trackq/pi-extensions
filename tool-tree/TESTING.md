@@ -10,15 +10,18 @@ cd tool-tree
 node --experimental-transform-types test/render-regressions.mjs
 ```
 
-Expect `70/70 checks passed` + `OK`. It renders real `ToolExecutionComponent`
+Expect `80/80 checks passed` + `OK`. It renders real `ToolExecutionComponent`
 instances and covers: tree shape and connectors, header counts (`N calls`,
 `1 failed`), error glyphs, file tools folded in (`read`/`write`/`edit` with
 `+N lines` / `+added −removed`), single click (preview), double click (full
-output, then collapse), header click (collapse-then-expand), `Ctrl+O` parity
-(including after the turn collapsed), grouping scope, width safety at 60/100/160
-columns, native rows that must stay visible, adoption of rows Pi built itself
-(including a row whose start event never arrived), a disabled tree leaving every
-row alone, and the summariser table.
+output, then collapse), header click folding the whole tree and restoring the
+same node on reopen, a tree that keeps the node the user opened when another
+call arrives mid-turn, one tree render per frame (not one per row), `Ctrl+O`
+parity (including after the turn collapsed), a manual open surviving turn end,
+grouping scope, width safety at 60/100/160 columns, native rows that must stay
+visible, adoption of rows Pi built itself (including a row whose start event
+never arrived), a disabled tree leaving every row alone, and the summariser
+table.
 
 Add a check here first for any bug you fix.
 
@@ -37,6 +40,10 @@ Restart Pi after changing the package (extensions load at startup).
 | 6 | `/tool-tree off`, run a command | Pi's native rendering returns exactly (buckets, `ctrl+o to expand` hint) |
 | 7 | `/tool-tree on` again | Tree returns; `~/.pi/agent/99extensions.json` persists `enabled` |
 | 8 | Click a node row (fullscreen terminal) | Expands that node only; double click shows full output |
+| 8b | Click the header row while a node is open | The whole tree folds to the summary line; clicking it again reopens with that node still expanded |
+| 8c | Expand a node, keep the turn running | A new thought or tool call is added below and the tree stays open (no self-collapse) |
+| 8d | Expand a node, then let the turn end | The tree stays open (a manual open beats `collapse-after`); `/tool-tree collapse` still folds it |
+| 8e | Scroll a fully expanded tree (fullscreen) | Scrolls as smoothly as a collapsed one; the block is rendered once per frame |
 | 9 | Resume a session with earlier tool calls | Old turns render as trees (restored from session entries) |
 | 10 | `scope assistant-message` + a turn with text between calls | One tree per assistant message, strict chronological order |
 

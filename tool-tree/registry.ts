@@ -35,6 +35,12 @@ export interface ToolGroup {
   expandedAll: boolean;
   /** Collapsed to the summary line (set when the turn ends). */
   collapsed: boolean;
+  /**
+   * The user opened something in this group by hand. Wins over
+   * `collapseAfterTurn`: a tree the user is inspecting must not fold itself
+   * just because a turn ended.
+   */
+  userExpanded?: boolean;
 }
 
 function textFromResult(result: unknown): string | undefined {
@@ -72,11 +78,13 @@ export class ToolTreeRegistry {
   private groupCounter = 0;
   private turnKey = "turn-0";
   private revisionCounter = 0;
+  private readonly headCache = new Map<string, ToolNode | undefined>();
 
   constructor(private config: ToolTreeConfig) {}
 
   setConfig(config: ToolTreeConfig): void {
     this.config = config;
+    this.headCache.clear();
   }
 
   /** Revision changes whenever the tree structure changes; components use it for caching. */
@@ -184,7 +192,11 @@ export class ToolTreeRegistry {
   endTurn(): void {
     if (this.currentGroup) {
       this.currentGroup.endedAt = Date.now();
-      if (this.config.collapseAfterTurn) this.currentGroup.collapsed = true;
+      // A tree the user opened by hand stays open; auto-collapse is only for
+      // turns nobody is inspecting.
+      if (this.config.collapseAfterTurn && !this.currentGroup.userExpanded) {
+        this.currentGroup.collapsed = true;
+      }
     }
     // A call that never reported an end (aborted turn, or a tool call that was
     // only observed while streaming) must not keep a spinner alive forever.
@@ -209,13 +221,24 @@ export class ToolTreeRegistry {
     this.bump();
   }
 
-  /** Header click: expand a collapsed summary first, then toggle node details. */
+  /** Expand a collapsed summary back to its rows, keeping node detail state. */
   expandCollapsed(group: ToolGroup): boolean {
     if (!group.collapsed) return false;
     group.collapsed = false;
-    group.expandedAll = false;
+    group.userExpanded = true;
     this.bump();
     return true;
+  }
+
+  /**
+   * Header single click: hide or show the whole tree. Node detail state is kept,
+   * so reopening shows exactly what was open before the header was clicked —
+   * and a tree that grows while it is open stays open.
+   */
+  toggleGroupCollapsed(group: ToolGroup): void {
+    group.collapsed = !group.collapsed;
+    if (!group.collapsed) group.userExpanded = true;
+    this.bump();
   }
 
   /**
@@ -437,6 +460,19 @@ export class ToolTreeRegistry {
   }
 
   /**
+   * First node of a group that the tree draws itself: the row that renders the
+   * whole block. Cached per revision because every row asks on every frame.
+   */
+  groupHead(group: ToolGroup): ToolNode | undefined {
+    if (this.headCache.has(group.id)) return this.headCache.get(group.id);
+    const head = group.nodes.find(
+      (candidate) => candidate.kind === "tool" && this.rendersInTree(candidate),
+    );
+    this.headCache.set(group.id, head);
+    return head;
+  }
+
+  /**
    * True for the first node of a group that the tree draws itself. Rows for
    * tools that keep Pi's renderer can never anchor the tree; otherwise a
    * `read`/`edit` call at the start of a turn would swallow the whole block.
@@ -445,19 +481,14 @@ export class ToolTreeRegistry {
     if (node.kind !== "tool" || !this.rendersInTree(node)) return false;
     const group = this.groupFor(node);
     if (!group) return false;
-    const firstTool = group.nodes.find(
-      (candidate) => candidate.kind === "tool" && this.rendersInTree(candidate),
-    );
-    return firstTool?.toolCallId === node.toolCallId;
+    return this.groupHead(group)?.toolCallId === node.toolCallId;
   }
 
   /** True when the group has a tree-drawing node that can anchor the block. */
   hasGroupHead(node: ToolNode): boolean {
     const group = this.groupFor(node);
     if (!group) return false;
-    return group.nodes.some(
-      (candidate) => candidate.kind === "tool" && this.rendersInTree(candidate),
-    );
+    return this.groupHead(group) !== undefined;
   }
 
   groupSummary(group: ToolGroup): {
@@ -495,6 +526,7 @@ export class ToolTreeRegistry {
   setNodeExpanded(node: ToolNode, expanded: boolean): void {
     if (node.expanded === expanded) return;
     node.expanded = expanded;
+    if (expanded) this.markUserExpanded(node);
     this.bump();
   }
 
@@ -502,6 +534,7 @@ export class ToolTreeRegistry {
     node.expanded = !node.expanded;
     if (!node.expanded) node.fullDetail = false;
     for (const child of node.children) child.expanded = node.expanded;
+    if (node.expanded) this.markUserExpanded(node);
     this.bump();
   }
 
@@ -513,6 +546,7 @@ export class ToolTreeRegistry {
     } else {
       node.expanded = true;
       node.fullDetail = true;
+      this.markUserExpanded(node);
     }
     for (const child of node.children) {
       child.expanded = node.expanded;
@@ -525,29 +559,15 @@ export class ToolTreeRegistry {
     return group.expandedAll || group.nodes.some((node) => node.expanded);
   }
 
-  toggleGroup(group: ToolGroup): void {
-    if (this.anyNodeExpanded(group)) {
-      group.expandedAll = false;
-      for (const node of group.nodes) {
-        node.expanded = false;
-        node.fullDetail = false;
-        for (const child of node.children) {
-          child.expanded = false;
-          child.fullDetail = false;
-        }
-      }
-    } else {
-      group.expandedAll = true;
-    }
-    this.bump();
-  }
-
   /** Ctrl+O in Pi expands every tool row; mirror it on the whole group. */
   setGroupExpandedAll(group: ToolGroup, expanded: boolean): void {
     // Expanding must also leave the collapsed summary state, otherwise the row
     // shows a "▾" chevron with no nodes under it.
     const wasCollapsed = group.collapsed;
-    if (expanded) group.collapsed = false;
+    if (expanded) {
+      group.collapsed = false;
+      group.userExpanded = true;
+    }
     const changed =
       wasCollapsed !== group.collapsed ||
       group.expandedAll !== expanded ||
@@ -583,6 +603,12 @@ export class ToolTreeRegistry {
     if (group) this.setGroupExpandedAll(group, expanded);
   }
 
+  /** A manual open keeps the group open when the turn ends. */
+  private markUserExpanded(node: ToolNode): void {
+    const group = this.groupFor(node);
+    if (group) group.userExpanded = true;
+  }
+
   private ensureGroup(): ToolGroup {
     if (this.currentGroup) return this.currentGroup;
     const id = `${this.turnKey}:group-${this.groups.size}`;
@@ -594,6 +620,7 @@ export class ToolTreeRegistry {
 
   private bump(): void {
     this.revisionCounter += 1;
+    this.headCache.clear();
     for (const invalidate of this.invalidators) {
       try {
         invalidate();

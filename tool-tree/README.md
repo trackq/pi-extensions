@@ -35,8 +35,10 @@ Expanding any line shows its content:
 ```
 
 When the turn ends the block collapses to a single summary line
-(`▸ tools · 2 calls · 2 thoughts · 1.0s`); expand it again to debug. Each row
-keeps Pi's theme colours, but the background buckets are gone.
+(`▸ tools · 2 calls · 2 thoughts · 1.0s`); expand it again to debug. A tree you
+opened by hand stays open when the turn ends, and keeps its open nodes while the
+turn is still running and new calls arrive. Each row keeps Pi's theme colours,
+but the background buckets are gone.
 
 ## Interaction
 
@@ -44,12 +46,12 @@ keeps Pi's theme colours, but the background buckets are gone.
 |---|---|
 | Click a node row | Expand / collapse that node (preview of its output) |
 | Double-click a node row | Show the **full** output for that node; double-click again collapses |
-| Click the header row (`▸ tools · …`) | Expand a collapsed summary, otherwise collapse everything if anything is open, otherwise expand every node |
+| Click the header row (`▸ tools · …`) | Fold the whole tree to its summary line, or unfold it again. Node details keep their state, so unfolding restores what was open |
 | `Ctrl+O` | Pi's own expand-all: every node renders its full output |
 | `/tool-tree status` | Prints the settings line and numbers this session's tool calls |
 | `/tool-tree open 3` / `close 3` / `full 3` | Drill into node **#3** from `/tool-tree status` (works without a mouse) |
-| `/tool-tree expand` / `collapse` / `toggle` | Apply to every group in the session (`expand` reveals a collapsed summary) |
-| `/tool-tree collapse-after on\|off` | Auto-collapse the block when a turn ends (default on) |
+| `/tool-tree expand` / `collapse` / `toggle` | Apply to every group in the session (`expand` reveals a collapsed summary and opens every node) |
+| `/tool-tree collapse-after on\|off` | Auto-collapse the block when a turn ends (default on) — a tree you opened by hand stays open |
 
 The mode lives in `~/.pi/agent/99extensions.json`; `/tool-tree status` and every
 settings change show a one-line toast with the current settings. Nothing is
@@ -122,7 +124,11 @@ Stored in `~/.pi/agent/99extensions.json` under `tool-tree`:
 3. The group's **first handled tool** row renders the whole tree (thought rows
    have no row of their own); a guarded patch on
    `ToolExecutionComponent.prototype.render` hides the remaining handled rows of
-   the group (and forwards `setExpanded`, i.e. `Ctrl+O`, to the tree).
+   the group *before* they render (each would otherwise draw the whole tree and
+   throw it away, which made an expanded block cost O(rows²) lines per frame and
+   made scrolling sluggish), and forwards `setExpanded` (i.e. `Ctrl+O`) to the
+   tree only when Pi actually changes a row's state — restating the default on a
+   freshly built row no longer folds a tree the user opened.
    A row that was built with Pi's own renderer is adopted on the next paint
    (definition swapped, containers re-pointed); rows for tools outside the
    handled set, and rows whose group has no handled call, are left untouched —

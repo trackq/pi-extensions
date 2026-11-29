@@ -103,29 +103,34 @@ export function installToolTreePatch(
       // Adoption is best-effort; the row still renders below.
     }
 
-    const lines = record.originalRender.call(this, width);
     try {
-      if (!Array.isArray(lines) || lines.length === 0) return lines;
-      // A row with no node may still be a handled call; adoption above creates
-      // or repairs it, so look again before falling through to native output.
       const node = record.registry.node(this.toolCallId);
-      if (!node) return lines;
-      // Tools that keep Pi's renderer never join the tree, so their rows stay.
-      if (!record.registry.rendersInTree(node)) return lines;
-      // Only the group's head row renders the tree; the remaining rows of the
-      // group draw nothing so the whole block stays contiguous.
-      if (record.registry.isGroupHead(node)) return lines;
-      // No head means nothing draws this group: hide nothing rather than
-      // swallow the call entirely.
-      if (!record.registry.hasGroupHead(node)) return lines;
-      return [];
+      if (node && record.registry.rendersInTree(node)) {
+        // Only the group's head row draws the tree. Every other row of the group
+        // must be skipped *before* rendering: each of them would otherwise
+        // render the whole tree and have the lines thrown away, which made an
+        // expanded tree cost O(rows²) lines per frame (and scrolling crawl).
+        if (!record.registry.isGroupHead(node) && record.registry.hasGroupHead(node)) {
+          return [];
+        }
+      }
     } catch {
-      return lines;
+      // Fall through to Pi's own renderer.
     }
+
+    return record.originalRender.call(this, width);
   };
 
   ToolExecutionComponent.prototype.setExpanded = function (expanded: boolean): void {
+    // Pi restates a row's default state whenever it builds one (`setExpanded(
+    // toolOutputExpanded)` starts as `false` for every fresh row). Forwarding
+    // that to the group collapsed a tree the user had opened by hand while the
+    // turn was still streaming. Only a real state change — Ctrl+O, or Pi's own
+    // click toggle — belongs to the group.
+    const row = this as unknown as { expanded?: boolean };
+    const previous = row.expanded;
     record.originalSetExpanded.call(this, expanded);
+    if (previous === expanded) return;
     try {
       record.registry.notifyPiExpanded(this.toolCallId, expanded);
     } catch {
@@ -152,12 +157,21 @@ export function installToolTreePatch(
  */
 function adoptHandledRow(component: ToolExecutionComponent, record: PatchRecord): void {
   const row = component as unknown as RowInternals;
+  let node = record.registry.node(row.toolCallId);
+  if (row.toolDefinition?.renderShell === "self") {
+    // Fast path: this row already renders itself, so there is nothing to swap
+    // and no renderers to build on every frame. Just keep the registry in sync
+    // so a handled call drawn by another self-shell renderer still has a node.
+    if (!node && record.renderersFor?.(row.toolName)) {
+      record.registry.startNode({ toolCallId: row.toolCallId, toolName: row.toolName, args: row.args });
+    }
+    return;
+  }
   const renderers = record.renderersFor?.(row.toolName);
   if (!renderers) return;
   // A handled call that this package never saw start (row built before the
   // extension was active, missed event) still gets a node, so it can join the
   // tree instead of lingering as a native row.
-  let node = record.registry.node(row.toolCallId);
   if (!node) {
     node = record.registry.startNode({
       toolCallId: row.toolCallId,
@@ -166,7 +180,6 @@ function adoptHandledRow(component: ToolExecutionComponent, record: PatchRecord)
     });
   }
   if (!record.registry.rendersInTree(node)) return;
-  if (row.toolDefinition?.renderShell === "self") return;
   if (!row.selfRenderContainer || !row.contentBox) return;
 
   row.toolDefinition = {

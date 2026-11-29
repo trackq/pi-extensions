@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.1.2] - 2026-11-29
+
+Keeps a tree the user opened open, makes the header a real fold control, and
+makes an expanded tree scroll like a collapsed one.
+
+- A tree the user opened by hand no longer folds itself when the turn keeps
+  streaming. Pi restates `setExpanded(false)` on every row it builds for a new
+  thought or tool call, and the tree forwarded that as "collapse the group"; the
+  patch now only forwards a `setExpanded` call that actually changes the row's
+  state (`Ctrl+O`, Pi's own row click), so new calls are simply added below.
+- A manual open also survives the turn boundary: with
+  `collapseAfterTurn: true`, an untouched tree still folds to its summary line,
+  but one you opened stays open. `/tool-tree collapse` still folds it.
+- The header row now folds/unfolds the **whole tree** instead of toggling every
+  node's output. Node detail state is remembered, so unfolding restores exactly
+  which nodes were open, and a header click that Pi reports as a double click
+  can no longer swallow the tree. `Ctrl+O` and `/tool-tree expand` remain the
+  expand-everything gestures.
+- Fixed the sluggish scrolling of a fully expanded tree: only the group's head
+  row renders the block. The other rows used to render the whole tree and throw
+  the lines away, so a frame with N rows cost N full-tree renders (O(rows²));
+  they are now skipped before rendering. The tree no longer rebuilds its lines
+  on a timer while nothing is running, and the per-frame group-head lookup is
+  cached per revision.
+
 ## [0.1.1] - 2026-11-26
 
 Fixes tool rows that stayed outside the tree, and rows that disappeared from it.

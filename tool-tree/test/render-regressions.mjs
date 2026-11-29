@@ -125,6 +125,34 @@ function withScene(calls, run, config = { ...DEFAULT_TOOL_TREE_CONFIG }) {
     return component;
   });
 
+  /** Build the row Pi creates for a call that starts later in the turn. */
+  const addRow = ({ toolName = "bash", callId, args = { command: "whoami" }, result = "me", isError = false, durationMs = 80 }) => {
+    registry.startNode({ toolCallId: callId, toolName, args });
+    registry.endNode({
+      toolCallId: callId,
+      toolName,
+      result: { content: [{ type: "text", text: result }] },
+      isError,
+      durationMs,
+    });
+    const component = new ToolExecutionComponent(
+      toolName,
+      callId,
+      args,
+      { showImages: false, imageWidthCells: 60, outputPad: 1 },
+      rowRenderers(toolName),
+      ui,
+      process.cwd(),
+    );
+    component.setArgsComplete();
+    component.markExecutionStarted();
+    component.updateResult({ content: [{ type: "text", text: result }], details: {} }, false);
+    // Pi restates the row's default expansion on every new row; this must not
+    // reach the tree.
+    component.setExpanded(false);
+    return component;
+  };
+
   const lines = (component, width = 100) => {
     const rows = strip(component.render(width).join("\n")).split("\n");
     return rows[0] === "" ? rows.slice(1) : rows;
@@ -149,7 +177,7 @@ function withScene(calls, run, config = { ...DEFAULT_TOOL_TREE_CONFIG }) {
   };
 
   try {
-    run({ registry, components, lines, clickTreeRow });
+    run({ registry, components, lines, clickTreeRow, addRow });
   } finally {
     patch.dispose();
   }
@@ -209,17 +237,37 @@ withScene(
       expandedOne.join(" | "),
     );
 
-    // A node is open, so the first header click collapses everything.
+    // A node is open; a header click folds the whole tree to its summary line.
     clickTreeRow(head, 0, 1);
-    const allClosed = lines(head).join("\n");
-    check("header click collapses open nodes", !/▾/.test(allClosed) && !/command/.test(allClosed), allClosed);
-
-    clickTreeRow(head, 0, 1);
-    const allOpen = lines(head).join("\n");
+    const allClosedRows = lines(head);
     check(
-      "header click expands every node",
-      ["bash", "run", "search"].every((label) => new RegExp(`▾ [✓✗] ${label}`).test(allOpen)),
-      allOpen,
+      "header click folds the whole tree",
+      allClosedRows.length === 1 && /▸/.test(allClosedRows[0]),
+      allClosedRows.join(" | "),
+    );
+
+    // Reopening restores what was open; it does not expand every node.
+    clickTreeRow(head, 0, 1);
+    const reopened = lines(head).join("\n");
+    check(
+      "header click reopens with the open node still open",
+      /▾ ✓ run/.test(reopened) && /command\s+date/.test(reopened),
+      reopened,
+    );
+    check(
+      "reopening does not expand the siblings",
+      /[├└]─▸ ✓ bash/.test(reopened) && /[├└]─▸ ✗ search/.test(reopened),
+      reopened,
+    );
+
+    // Double-clicking the header is two header clicks: fold, then reopen.
+    clickTreeRow(head, 0, 1);
+    clickTreeRow(head, 0, 2);
+    const afterDoubleClick = lines(head).join("\n");
+    check(
+      "a double click cannot leave the tree collapsed",
+      /[├└]─/.test(afterDoubleClick) && /▾ ✓ run/.test(afterDoubleClick),
+      afterDoubleClick,
     );
 
     for (const width of [60, 100, 160]) {
@@ -227,6 +275,81 @@ withScene(
       check(`no line exceeds ${width} columns`, overflow.length === 0, overflow[0]);
     }
   },
+);
+
+// ---- a growing turn must not fold an open tree -------------------------
+withScene(
+  [
+    { toolName: "bash", callId: "g1", args: { command: "pwd" }, result: "/tmp" },
+    { toolName: "bash", callId: "g2", args: { command: "date" }, result: "now" },
+  ],
+  ({ components, lines, clickTreeRow, addRow }) => {
+    const head = components[0];
+    clickTreeRow(head, 1, 1);
+    check("node opened before the turn grows", /command\s+pwd/.test(lines(head).join("\n")), lines(head).join(" | "));
+
+    // Pi builds a row for the next call and restates its default expansion.
+    const added = addRow({ callId: "g3", args: { command: "whoami" }, result: "me" });
+    const grown = lines(head).join("\n");
+    check("the call that arrived is in the tree", /whoami/.test(grown), grown);
+    check(
+      "a new call does not fold a tree the user opened",
+      /command\s+pwd/.test(grown) && head.render(100).length > 2,
+      grown,
+    );
+    check("the new row stays hidden", added.render(100).length === 0, JSON.stringify(added.render(100)));
+
+    // A real toggle (Ctrl+O off) still collapses the tree.
+    head.setExpanded(true);
+    head.setExpanded(false);
+    check("an explicit toggle still collapses", !/command/.test(lines(head).join("\n")), lines(head).join(" | "));
+  },
+);
+
+// ---- one tree render per frame, not one per row ------------------------
+withScene(
+  Array.from({ length: 8 }, (_, index) => ({
+    toolName: "bash",
+    callId: `p${index}`,
+    args: { command: `cmd ${index}` },
+    result: Array.from({ length: 20 }, (_, row) => `line ${row}`).join("\n"),
+  })),
+  ({ registry, components }) => {
+    components[0].setExpanded(true); // Ctrl+O: every node's output on screen
+    let summaries = 0;
+    const original = registry.groupSummary.bind(registry);
+    registry.groupSummary = (group) => {
+      summaries += 1;
+      return original(group);
+    };
+    for (const component of components) component.render(100);
+    check(
+      "an expanded tree renders once per frame, not once per row",
+      summaries === 1,
+      `${summaries} tree renders for ${components.length} rows`,
+    );
+  },
+);
+
+// ---- a manual open survives the end of the turn ------------------------
+function turnEndScene(interact) {
+  const registry = new ToolTreeRegistry({ ...DEFAULT_TOOL_TREE_CONFIG });
+  registry.startTurn();
+  registry.startAssistantMessage(1000);
+  registry.startNode({ toolCallId: "t1", toolName: "bash", args: { command: "pwd" } });
+  registry.endNode({ toolCallId: "t1", toolName: "bash", result: { content: [{ type: "text", text: "/tmp" }] }, isError: false, durationMs: 50 });
+  const group = registry.allGroups()[0];
+  if (interact) registry.toggleNode(group.nodes[0]);
+  registry.endTurn();
+  return { group, node: group.nodes[0] };
+}
+const untouchedTurn = turnEndScene(false);
+check("an untouched tree still auto-collapses", untouchedTurn.group.collapsed === true);
+const openedTurn = turnEndScene(true);
+check(
+  "a tree the user opened stays open after turn end",
+  openedTurn.group.collapsed === false && openedTurn.node.expanded === true,
+  JSON.stringify({ collapsed: openedTurn.group.collapsed, expanded: openedTurn.node.expanded }),
 );
 
 // ---- summary table ------------------------------------------------------

@@ -166,12 +166,16 @@ export class TreeComponent implements Component {
   render(width: number): string[] {
     const { registry, group, config, theme } = this.deps;
     const totals = registry.groupSummary(group);
+    // Only a running node needs the clock in the cache key; an idle tree must
+    // not rebuild its lines just because time passed (that made scrolling a
+    // fully expanded tree repaint the whole block several times a second).
+    const animating = group.nodes.some((node) => node.status === "running");
     const key = [
       width,
       registry.revision,
       group.expandedAll ? "g" : "",
       this.deps.piExpanded ? "p" : "",
-      Math.floor(this.deps.now() / 120),
+      animating ? Math.floor(this.deps.now() / 120) : "idle",
       config.groupHeader ? "h" : "",
       group.collapsed ? "c" : "",
       config.treeStyle,
@@ -184,8 +188,9 @@ export class TreeComponent implements Component {
     const rows: RowInfo[] = [];
 
     if (config.groupHeader) {
-      const anyOpen = registry.anyNodeExpanded(group);
-      const chevron = anyOpen ? connectors.headerOpen : connectors.headerClosed;
+      // The header is the tree's disclosure control: open when the rows are
+      // visible, closed when the tree is folded to this one line.
+      const chevron = group.collapsed ? connectors.headerClosed : connectors.headerOpen;
       const duration = formatDuration(totals.durationMs);
       const thoughts = totals.thoughts;
       const parts = [
@@ -314,7 +319,10 @@ export class TreeComponent implements Component {
     const { registry, group } = this.deps;
     let handled = false;
     if (row.kind === "header") {
-      if (!registry.expandCollapsed(group)) registry.toggleGroup(group);
+      // The header folds/unfolds the whole tree. Node details keep their state,
+      // so reopening restores what was open and a tree that grows while it is
+      // open never folds itself.
+      registry.toggleGroupCollapsed(group);
       handled = true;
     } else if (row.kind === "node" && row.node) {
       if ((event.clickCount ?? 1) >= 2) registry.expandNodeFully(row.node);
